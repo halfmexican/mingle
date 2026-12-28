@@ -16,6 +16,17 @@ template $MingleWindow: Adw.ApplicationWindow {
     }
   }
 
+  // One shared bar instead of per-side bars when the grids go single-column
+  Adw.Breakpoint search_breakpoint {
+    condition ("max-width: 450sp")
+
+    setters {
+      search_bar.visible: true;
+      left_search_bar.visible: false;
+      right_search_bar.visible: false;
+    }
+  }
+
   content: Adw.ToolbarView toolbar_view {
     top-bar-style: flat;
 
@@ -76,8 +87,7 @@ template $MingleWindow: Adw.ApplicationWindow {
           orientation: vertical;
 
           SearchBar search_bar {
-            visible: true;
-            key-capture-widget: content_box;
+            visible: false;
 
             SearchEntry search_entry {
               search-delay: 100;
@@ -90,25 +100,41 @@ template $MingleWindow: Adw.ApplicationWindow {
             shrink-center-last: true;
 
             [start]
-            ScrolledWindow left_scrolled_window {
-              propagate-natural-height: true;
-              hscrollbar-policy: never;
+            Box left_box {
+              orientation: vertical;
               hexpand: true;
-              has-frame: false;
 
-              FlowBox left_emojis_flow_box {
-                margin-start: 6;
-                margin-end: 6;
-                margin-top: 6;
-                margin-bottom: 6;
-                orientation: horizontal;
-                row-spacing: 12;
-                column-spacing: 12;
-                homogeneous: true;
-                max-children-per-line: 6;
-                min-children-per-line: 1;
-                selection-mode: single;
-                valign: start;
+              SearchBar left_search_bar {
+                SearchEntry left_search_entry {
+                  search-delay: 100;
+                  placeholder-text: _("Search emojis");
+                  hexpand: true;
+                  margin-start: 6;
+                  margin-end: 6;
+                }
+              }
+
+              ScrolledWindow left_scrolled_window {
+                propagate-natural-height: true;
+                hscrollbar-policy: never;
+                hexpand: true;
+                vexpand: true;
+                has-frame: false;
+
+                FlowBox left_emojis_flow_box {
+                  margin-start: 6;
+                  margin-end: 6;
+                  margin-top: 6;
+                  margin-bottom: 6;
+                  orientation: horizontal;
+                  row-spacing: 12;
+                  column-spacing: 12;
+                  homogeneous: true;
+                  max-children-per-line: 6;
+                  min-children-per-line: 1;
+                  selection-mode: single;
+                  valign: start;
+                }
               }
             }
 
@@ -144,26 +170,42 @@ template $MingleWindow: Adw.ApplicationWindow {
             }
 
             [end]
-            ScrolledWindow right_scrolled_window {
-              propagate-natural-height: true;
-              hscrollbar-policy: never;
+            Box right_box {
+              orientation: vertical;
               hexpand: true;
-              has-frame: false;
 
-              FlowBox right_emojis_flow_box {
-                margin-start: 6;
-                margin-end: 6;
-                margin-top: 6;
-                margin-bottom: 6;
-                orientation: horizontal;
-                row-spacing: 12;
-                column-spacing: 12;
-                homogeneous: true;
-                max-children-per-line: 6;
-                min-children-per-line: 1;
-                selection-mode: single;
-                sensitive: false;
-                valign: start;
+              SearchBar right_search_bar {
+                SearchEntry right_search_entry {
+                  search-delay: 100;
+                  placeholder-text: _("Search emojis");
+                  hexpand: true;
+                  margin-start: 6;
+                  margin-end: 6;
+                }
+              }
+
+              ScrolledWindow right_scrolled_window {
+                propagate-natural-height: true;
+                hscrollbar-policy: never;
+                hexpand: true;
+                vexpand: true;
+                has-frame: false;
+
+                FlowBox right_emojis_flow_box {
+                  margin-start: 6;
+                  margin-end: 6;
+                  margin-top: 6;
+                  margin-bottom: 6;
+                  orientation: horizontal;
+                  row-spacing: 12;
+                  column-spacing: 12;
+                  homogeneous: true;
+                  max-children-per-line: 6;
+                  min-children-per-line: 1;
+                  selection-mode: single;
+                  sensitive: false;
+                  valign: start;
+                }
               }
             }
           }

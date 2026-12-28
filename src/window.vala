@@ -35,8 +35,14 @@ namespace Mingle {
         [GtkChild] private unowned Gtk.Button randomize_button;
         [GtkChild] private unowned Gtk.ToggleButton search_button;
         [GtkChild] private unowned Adw.Breakpoint breakpoint;
+        [GtkChild] private unowned Adw.Breakpoint search_breakpoint;
+        [GtkChild] private unowned Gtk.Box content_box;
         [GtkChild] private unowned Gtk.SearchBar search_bar;
         [GtkChild] private unowned Gtk.SearchEntry search_entry;
+        [GtkChild] private unowned Gtk.SearchBar left_search_bar;
+        [GtkChild] private unowned Gtk.SearchEntry left_search_entry;
+        [GtkChild] private unowned Gtk.SearchBar right_search_bar;
+        [GtkChild] private unowned Gtk.SearchEntry right_search_entry;
         private GLib.Binding? scroll_binding;
 
         // Class variables
@@ -64,6 +70,8 @@ namespace Mingle {
         private const int BATCH_SIZE = 20;
         private uint batch_offset = 0;
         private bool breakpoint_applied;
+        private bool search_collapsed;
+        private bool updating_search_mode;
         public bool is_loading { get; private set; default = false; }
         private delegate void EmojiActionDelegate (Mingle.EmojiLabel emoji_label);
 
@@ -81,20 +89,31 @@ namespace Mingle {
             this.bind_property ("is-loading", left_emojis_flow_box, "sensitive", BindingFlags.INVERT_BOOLEAN);
             combined_scrolled_window.edge_overshot.connect (on_edge_overshot); // Handles loading more emojis on scroll
             right_scrolled_window.window_placement = TOP_RIGHT;
-            left_emojis_flow_box.set_filter_func (filter_emojis);
+            left_emojis_flow_box.set_filter_func (filter_left_emojis);
+            right_emojis_flow_box.set_filter_func (filter_right_emojis);
+            left_search_entry.search_changed.connect (() => {
+                left_emojis_flow_box.invalidate_filter ();
+            });
+            right_search_entry.search_changed.connect (() => {
+                right_emojis_flow_box.invalidate_filter ();
+            });
             search_entry.search_changed.connect (() => {
                 left_emojis_flow_box.invalidate_filter ();
+                right_emojis_flow_box.invalidate_filter ();
             });
 
             search_bar.notify["search-mode-enabled"].connect (() => {
-                search_button.active = search_bar.search_mode_enabled;
-                if (!search_bar.search_mode_enabled) {
-                    bind_scroll_adjustments ();
-                } else {
-                    unbind_scroll_adjustments ();
-                    toggle_search ();
-                }
+                on_search_mode_changed (search_bar.search_mode_enabled);
             });
+            left_search_bar.notify["search-mode-enabled"].connect (() => {
+                on_search_mode_changed (left_search_bar.search_mode_enabled);
+            });
+            right_search_bar.notify["search-mode-enabled"].connect (() => {
+                on_search_mode_changed (right_search_bar.search_mode_enabled);
+            });
+
+            // Keys go to whichever bar is visible
+            left_search_bar.set_key_capture_widget (content_box);
 
             // Start thread to setup Emoji Manager once the window has been displayed
             this.show.connect (() => {
@@ -130,6 +149,7 @@ namespace Mingle {
         }
 
         private void bind_scroll_adjustments () {
+            unbind_scroll_adjustments ();
             Gtk.Adjustment left_adjustment = left_scrolled_window.get_vadjustment ();
             Gtk.Adjustment right_adjustment = right_scrolled_window.get_vadjustment ();
             scroll_binding = left_adjustment.bind_property (
@@ -158,11 +178,21 @@ namespace Mingle {
             }
         }
 
-        private bool filter_emojis (Gtk.FlowBoxChild child) {
+        private bool filter_left_emojis (Gtk.FlowBoxChild child) {
+            string search_text = search_collapsed ? search_entry.text : left_search_entry.text;
+            return emoji_matches_search (child, search_text);
+        }
+
+        private bool filter_right_emojis (Gtk.FlowBoxChild child) {
+            string search_text = search_collapsed ? search_entry.text : right_search_entry.text;
+            return emoji_matches_search (child, search_text);
+        }
+
+        private bool emoji_matches_search (Gtk.FlowBoxChild child, string search_text) {
             Mingle.EmojiLabel emoji_label = (Mingle.EmojiLabel) child.get_child ();
-            string search_text = search_entry.text.up ();
+            string up_search_text = search_text.up ();
             foreach (string keyword in emoji_label.keywords) {
-                if (keyword.up ().contains (search_text)) {
+                if (keyword.up ().contains (up_search_text)) {
                     return true;
                 }
             }
@@ -185,6 +215,25 @@ namespace Mingle {
             breakpoint.unapply.connect (() => {
                 this.breakpoint_applied = false;
                 update_transition_type ();
+            });
+
+            // Collapse the two per-side search bars into a single shared bar
+            search_breakpoint.apply.connect (() => {
+                this.search_collapsed = true;
+                search_entry.text = left_search_entry.text;
+                search_bar.set_key_capture_widget (content_box);
+                left_search_bar.set_key_capture_widget (null);
+                left_emojis_flow_box.invalidate_filter ();
+                right_emojis_flow_box.invalidate_filter ();
+            });
+            search_breakpoint.unapply.connect (() => {
+                this.search_collapsed = false;
+                left_search_entry.text = search_entry.text;
+                right_search_entry.text = search_entry.text;
+                left_search_bar.set_key_capture_widget (content_box);
+                search_bar.set_key_capture_widget (null);
+                left_emojis_flow_box.invalidate_filter ();
+                right_emojis_flow_box.invalidate_filter ();
             });
         }
 
@@ -340,11 +389,30 @@ namespace Mingle {
         [GtkCallback]
         private void toggle_search () {
             // Check the state of the search button and update the search mode
-            if (search_button.active) {
-                search_bar.search_mode_enabled = true;
-            } else {
-                search_bar.search_mode_enabled = false;
+            set_search_mode (search_button.active);
+        }
+
+        private void on_search_mode_changed (bool enabled) {
+            // Search mode applies to all bars at once
+            set_search_mode (enabled);
+        }
+
+        private void set_search_mode (bool enabled) {
+            // Re-entrancy guard: setting these fires our own signals
+            if (updating_search_mode) {
+                return;
             }
+            updating_search_mode = true;
+            search_bar.search_mode_enabled = enabled;
+            left_search_bar.search_mode_enabled = enabled;
+            right_search_bar.search_mode_enabled = enabled;
+            search_button.active = enabled;
+            if (enabled) {
+                unbind_scroll_adjustments ();
+            } else {
+                bind_scroll_adjustments ();
+            }
+            updating_search_mode = false;
         }
 
         private void create_and_show_toast (string message, int duration) {

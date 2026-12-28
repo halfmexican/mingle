@@ -96,10 +96,9 @@ template $MingleWindow: Adw.ApplicationWindow {
             }
           }
 
-          CenterBox {
-            shrink-center-last: true;
+          Box {
+            orientation: horizontal;
 
-            [start]
             Box left_box {
               orientation: vertical;
               hexpand: true;
@@ -138,7 +137,6 @@ template $MingleWindow: Adw.ApplicationWindow {
               }
             }
 
-            [center]
             CenterBox combined_emoji_box {
               [start]
               Separator {}
@@ -169,7 +167,6 @@ template $MingleWindow: Adw.ApplicationWindow {
               Separator {}
             }
 
-            [end]
             Box right_box {
               orientation: vertical;
               hexpand: true;

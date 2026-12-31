@@ -35,8 +35,14 @@ namespace Mingle {
         [GtkChild] private unowned Gtk.Button randomize_button;
         [GtkChild] private unowned Gtk.ToggleButton search_button;
         [GtkChild] private unowned Adw.Breakpoint breakpoint;
+        [GtkChild] private unowned Adw.Breakpoint search_breakpoint;
+        [GtkChild] private unowned Gtk.Box content_box;
         [GtkChild] private unowned Gtk.SearchBar search_bar;
         [GtkChild] private unowned Gtk.SearchEntry search_entry;
+        [GtkChild] private unowned Gtk.SearchBar left_search_bar;
+        [GtkChild] private unowned Gtk.SearchEntry left_search_entry;
+        [GtkChild] private unowned Gtk.SearchBar right_search_bar;
+        [GtkChild] private unowned Gtk.SearchEntry right_search_entry;
         private GLib.Binding? scroll_binding;
 
         // Class variables
@@ -49,6 +55,10 @@ namespace Mingle {
         // Codepoints
         private string prev_left_emoji;
         private string prev_right_emoji;
+
+        // First pick owns the center list; later picks prepend pairs
+        private string? world_codepoint;
+        private bool world_from_left;
 
         // Transitions used for loading combined emojis
         private enum Transition {
@@ -64,8 +74,9 @@ namespace Mingle {
         private const int BATCH_SIZE = 20;
         private uint batch_offset = 0;
         private bool breakpoint_applied;
+        private bool search_collapsed;
+        private bool updating_search_mode;
         public bool is_loading { get; private set; default = false; }
-        private delegate void EmojiActionDelegate (Mingle.EmojiLabel emoji_label);
 
         // Constructor
         public Window (Mingle.Application app) {
@@ -81,20 +92,26 @@ namespace Mingle {
             this.bind_property ("is-loading", left_emojis_flow_box, "sensitive", BindingFlags.INVERT_BOOLEAN);
             combined_scrolled_window.edge_overshot.connect (on_edge_overshot); // Handles loading more emojis on scroll
             right_scrolled_window.window_placement = TOP_RIGHT;
-            left_emojis_flow_box.set_filter_func (filter_emojis);
-            search_entry.search_changed.connect (() => {
+            left_emojis_flow_box.set_filter_func (filter_left_emojis);
+            right_emojis_flow_box.set_filter_func (filter_right_emojis);
+            left_search_entry.search_changed.connect (() => {
                 left_emojis_flow_box.invalidate_filter ();
             });
-
-            search_bar.notify["search-mode-enabled"].connect (() => {
-                search_button.active = search_bar.search_mode_enabled;
-                if (!search_bar.search_mode_enabled) {
-                    bind_scroll_adjustments ();
-                } else {
-                    unbind_scroll_adjustments ();
-                    toggle_search ();
-                }
+            right_search_entry.search_changed.connect (() => {
+                right_emojis_flow_box.invalidate_filter ();
             });
+            search_entry.search_changed.connect (() => {
+                left_emojis_flow_box.invalidate_filter ();
+                right_emojis_flow_box.invalidate_filter ();
+            });
+
+            // Search mode applies to all bars at once
+            search_bar.notify["search-mode-enabled"].connect (() => set_search_mode (search_bar.search_mode_enabled));
+            left_search_bar.notify["search-mode-enabled"].connect (() => set_search_mode (left_search_bar.search_mode_enabled));
+            right_search_bar.notify["search-mode-enabled"].connect (() => set_search_mode (right_search_bar.search_mode_enabled));
+
+            // Keys go to whichever bar is visible
+            left_search_bar.set_key_capture_widget (content_box);
 
             // Start thread to setup Emoji Manager once the window has been displayed
             this.show.connect (() => {
@@ -130,6 +147,7 @@ namespace Mingle {
         }
 
         private void bind_scroll_adjustments () {
+            unbind_scroll_adjustments ();
             Gtk.Adjustment left_adjustment = left_scrolled_window.get_vadjustment ();
             Gtk.Adjustment right_adjustment = right_scrolled_window.get_vadjustment ();
             scroll_binding = left_adjustment.bind_property (
@@ -158,11 +176,19 @@ namespace Mingle {
             }
         }
 
-        private bool filter_emojis (Gtk.FlowBoxChild child) {
+        private bool filter_left_emojis (Gtk.FlowBoxChild child) {
+            return emoji_matches_search (child, search_collapsed ? search_entry.text : left_search_entry.text);
+        }
+
+        private bool filter_right_emojis (Gtk.FlowBoxChild child) {
+            return emoji_matches_search (child, search_collapsed ? search_entry.text : right_search_entry.text);
+        }
+
+        private bool emoji_matches_search (Gtk.FlowBoxChild child, string search_text) {
             Mingle.EmojiLabel emoji_label = (Mingle.EmojiLabel) child.get_child ();
-            string search_text = search_entry.text.up ();
+            string up_search_text = search_text.up ();
             foreach (string keyword in emoji_label.keywords) {
-                if (keyword.up ().contains (search_text)) {
+                if (keyword.up ().contains (up_search_text)) {
                     return true;
                 }
             }
@@ -170,8 +196,12 @@ namespace Mingle {
         }
 
         private void setup_emoji_flow_boxes () {
-            connect_flow_box_signals (left_emojis_flow_box, handle_left_emoji_activation);
-            connect_flow_box_signals (right_emojis_flow_box, handle_right_emoji_activation);
+            left_emojis_flow_box.child_activated.connect ((item) => {
+                handle_left_emoji_activation ((Mingle.EmojiLabel) item.child);
+            });
+            right_emojis_flow_box.child_activated.connect ((item) => {
+                handle_right_emoji_activation ((Mingle.EmojiLabel) item.child);
+            });
             emoji_manager.add_emojis_to_flowbox (left_emojis_flow_box);
             emoji_manager.add_emojis_to_flowbox (right_emojis_flow_box);
         }
@@ -186,16 +216,13 @@ namespace Mingle {
                 this.breakpoint_applied = false;
                 update_transition_type ();
             });
+
+            // Collapse the two per-side search bars into a single shared bar
+            search_breakpoint.apply.connect (() => set_search_collapsed (true));
+            search_breakpoint.unapply.connect (() => set_search_collapsed (false));
         }
 
-        private void connect_flow_box_signals (Gtk.FlowBox flowbox, EmojiActionDelegate handler) {
-            flowbox.child_activated.connect ((item) => {
-                Mingle.EmojiLabel emoji_label = (Mingle.EmojiLabel) item.child;
-                handler (emoji_label);
-            });
-        }
-
-        private void handle_left_emoji_activation (Mingle.EmojiLabel emoji_label) {
+        private void handle_left_emoji_activation (Mingle.EmojiLabel emoji_label, bool force_world = false) {
             left_emoji = emoji_label;
             string curr_left_emoji = left_emoji.codepoint;
             message (@"←Left Unicode: $curr_left_emoji, Emoji: $left_emoji");
@@ -206,23 +233,40 @@ namespace Mingle {
                 settings.set_boolean ("first-launch", false);
             }
 
-            if (curr_left_emoji != prev_left_emoji && !is_loading) {
-                // Clearing the existing emojis in the flow box only if a different left emoji is selected
-                combined_emojis_flow_box.remove_all ();
+            bool changed = curr_left_emoji != prev_left_emoji;
+            if (changed) {
                 prev_left_emoji = curr_left_emoji;
-
-                // Reset the offset for lazy loading
-                batch_offset = 0;
-                emoji_manager.clear_added_combinations ();
-                populate_center_flow_box_lazy.begin ();
-
-                if (right_emoji != null) {
-                    prepend_combined_emoji.begin (curr_left_emoji, right_emoji.codepoint, create_combined_emoji_revealer_transition (true));
-                }
-                right_emojis_flow_box.sensitive = true;
             }
-            update_sensitivity_of_right_flowbox ();
+
+            if (force_world || world_codepoint == null) {
+                start_world (left_emoji, true);
+                if (right_emoji != null) {
+                    prepend_pair (curr_left_emoji, right_emoji.codepoint, true);
+                }
+            } else if (changed && right_emoji != null) {
+                // Pairing already underway: stack the pair on top
+                prepend_pair (curr_left_emoji, right_emoji.codepoint, true);
+            }
+            update_grid_sensitivities ();
             update_window_title ();
+        }
+
+        private void start_world (Mingle.EmojiLabel anchor_label, bool from_left) {
+            if (is_loading) {
+                // Don't clear mid-wave; retry once it lands
+                Idle.add (() => {
+                    start_world (anchor_label, from_left);
+                    return false;
+                });
+                return;
+            }
+
+            combined_emojis_flow_box.remove_all ();
+            batch_offset = 0;
+            emoji_manager.clear_added_combinations ();
+            world_codepoint = anchor_label.codepoint;
+            world_from_left = from_left;
+            populate_center_flow_box_lazy.begin ();
         }
 
         private void handle_right_emoji_activation (Mingle.EmojiLabel emoji_label) {
@@ -230,11 +274,23 @@ namespace Mingle {
             string curr_right_emoji = right_emoji.codepoint;
 
             message (@"→Right Unicode: $curr_right_emoji, Emoji: $right_emoji");
-            if (curr_right_emoji != prev_right_emoji) {
+            bool changed = curr_right_emoji != prev_right_emoji;
+            if (changed) {
                 prev_right_emoji = curr_right_emoji; // Update the last right emoji code
-                prepend_combined_emoji.begin (left_emoji.codepoint, curr_right_emoji, create_combined_emoji_revealer_transition (false));
             }
+
+            if (world_codepoint == null) {
+                start_world (right_emoji, false);
+            } else if (changed && left_emoji != null) {
+                prepend_pair (left_emoji.codepoint, curr_right_emoji, false);
+            }
+            update_grid_sensitivities ();
             update_window_title ();
+        }
+
+        // Stack a combined pair on top of the center list
+        private void prepend_pair (string left_code, string right_code, bool from_left) {
+            prepend_combined_emoji.begin (left_code, right_code, create_combined_emoji_revealer_transition (from_left));
         }
 
         private async void prepend_combined_emoji (string left_emoji_code, string right_emoji_code, Gtk.RevealerTransitionType transition) {
@@ -260,37 +316,18 @@ namespace Mingle {
             }
         }
 
-        private async void append_combined_emoji (string left_emoji_code, string right_emoji_code, Gtk.RevealerTransitionType transition) {
-            string combination_key = left_emoji_code + right_emoji_code;
-            if (emoji_manager.is_combination_added (combination_key)) {
-                return;
-            }
-
-            bool load_success;
-            EmojiCombination? new_emoji_combination = emoji_manager.get_combination (left_emoji_code, right_emoji_code);
-            if (new_emoji_combination != null) {
-                Mingle.CombinedEmoji combined_emoji = yield new Mingle.CombinedEmoji (new_emoji_combination, transition, out load_success);
-                if (load_success) {
-                    combined_emojis_flow_box.append (combined_emoji);
-                    combined_emoji.copied.connect (() => {
-                        create_and_show_toast ("Image copied to clipboard", 2);
-                    });
-                    combined_emoji.reveal ();
-                    emoji_manager.add_combination (combination_key);
-                } else {
-                    warning ("Invalid Combination\n %s", new_emoji_combination.gstatic_url);
-                    combined_emoji.destroy ();
-                }
-            } else {
-                warning ("No valid URL for the combined emoji\n");
-            }
-        }
-
         public async void populate_center_flow_box_lazy () {
             if (is_loading) {
                 warning ("Already loading, aborting new call\n");
                 return; // Early return if already loading
             }
+            if (world_codepoint == null) {
+                return;
+            }
+
+            string anchor_code = world_codepoint;
+            bool anchor_from_left = world_from_left;
+
             is_loading = true;
 
             // Clear the flowbox if we're loading from the beginning
@@ -299,7 +336,7 @@ namespace Mingle {
             }
 
             // Fetch a batch of combinations lazily
-            Gee.List<Json.Object> batch = emoji_manager.lazy_load_combination_batch (left_emoji.codepoint, batch_offset, BATCH_SIZE);
+            Gee.List<Json.Object> batch = emoji_manager.lazy_load_combination_batch (anchor_code, batch_offset, BATCH_SIZE);
 
             if (batch.size <= 0) {
                 message ("No more combinations to load\n");
@@ -310,19 +347,56 @@ namespace Mingle {
                 create_and_show_toast ("Loading More Combinations…", 2);
             }
 
-            foreach (Json.Object combination_object in batch) {
-                string right_emoji_codepoint = combination_object.get_string_member ("rightEmojiCodepoint");
-                if (right_emoji_codepoint == left_emoji.codepoint) {
-                    right_emoji_codepoint = combination_object.get_string_member ("leftEmojiCodepoint");
+            // Load images concurrently, reveal the whole batch as one wave
+            BatchWave wave = new BatchWave ();
+            wave.pending = batch.size;
+            wave.slots = new Mingle.CombinedEmoji?[batch.size];
+            wave.keys = new string[batch.size];
+            Gtk.RevealerTransitionType transition = create_combined_emoji_revealer_transition (anchor_from_left);
+            for (uint i = 0; i < batch.size; i++) {
+                Json.Object combination_object = batch.get ((int) i);
+                string other_code = combination_object.get_string_member ("rightEmojiCodepoint");
+                if (other_code == anchor_code) {
+                    other_code = combination_object.get_string_member ("leftEmojiCodepoint");
                 }
-
-                string combination_key = left_emoji.codepoint + "_" + right_emoji_codepoint;
-
-                append_combined_emoji.begin (left_emoji.codepoint, right_emoji_codepoint, create_combined_emoji_revealer_transition (true));
-                emoji_manager.add_combination (combination_key);
+                wave.keys[(int) i] = anchor_code + "_" + other_code;
+                load_wave_item.begin (wave, (int) i, anchor_code, other_code, transition);
             }
-            batch_offset += BATCH_SIZE;
-            is_loading = false;
+        }
+
+        private async void load_wave_item (BatchWave wave, int index, string anchor_code, string other_code, Gtk.RevealerTransitionType transition) {
+            EmojiCombination? combination = emoji_manager.get_combination (anchor_code, other_code);
+            if (combination != null) {
+                bool load_success;
+                Mingle.CombinedEmoji combined_emoji = yield new Mingle.CombinedEmoji (combination, transition, out load_success);
+                wave.slots[index] = load_success ? combined_emoji : null;
+                if (!load_success) {
+                    warning ("Invalid Combination\n %s", combination.gstatic_url);
+                }
+            } else {
+                warning ("No valid URL for the combined emoji.\n");
+                wave.slots[index] = null;
+            }
+
+            wave.pending--;
+            if (wave.pending == 0) {
+                Idle.add (() => {
+                    for (int i = 0; i < wave.slots.length; i++) {
+                        if (wave.slots[i] == null) {
+                            continue;
+                        }
+                        wave.slots[i].copied.connect (() => {
+                            create_and_show_toast ("Image copied to clipboard", 2);
+                        });
+                        combined_emojis_flow_box.append (wave.slots[i]);
+                        wave.slots[i].reveal ();
+                        emoji_manager.add_combination (wave.keys[i]);
+                    }
+                    batch_offset += BATCH_SIZE;
+                    is_loading = false;
+                    return false;
+                });
+            }
         }
 
         [GtkCallback]
@@ -334,17 +408,47 @@ namespace Mingle {
 
             var child = left_emojis_flow_box.get_child_at_index ((int) random_index);
             left_emojis_flow_box.select_child (child);
-            child.activate ();
+            handle_left_emoji_activation ((Mingle.EmojiLabel) child.get_child (), true);
         }
 
         [GtkCallback]
         private void toggle_search () {
             // Check the state of the search button and update the search mode
-            if (search_button.active) {
-                search_bar.search_mode_enabled = true;
+            set_search_mode (search_button.active);
+        }
+
+        private void set_search_collapsed (bool collapsed) {
+            search_collapsed = collapsed;
+            if (collapsed) {
+                search_entry.text = left_search_entry.text;
+                search_bar.set_key_capture_widget (content_box);
+                left_search_bar.set_key_capture_widget (null);
             } else {
-                search_bar.search_mode_enabled = false;
+                left_search_entry.text = search_entry.text;
+                right_search_entry.text = search_entry.text;
+                left_search_bar.set_key_capture_widget (content_box);
+                search_bar.set_key_capture_widget (null);
             }
+            left_emojis_flow_box.invalidate_filter ();
+            right_emojis_flow_box.invalidate_filter ();
+        }
+
+        private void set_search_mode (bool enabled) {
+            // Re-entrancy guard: setting these fires our own signals
+            if (updating_search_mode) {
+                return;
+            }
+            updating_search_mode = true;
+            search_bar.search_mode_enabled = enabled;
+            left_search_bar.search_mode_enabled = enabled;
+            right_search_bar.search_mode_enabled = enabled;
+            search_button.active = enabled;
+            if (enabled) {
+                unbind_scroll_adjustments ();
+            } else {
+                bind_scroll_adjustments ();
+            }
+            updating_search_mode = false;
         }
 
         private void create_and_show_toast (string message, int duration) {
@@ -356,17 +460,12 @@ namespace Mingle {
 
         // Combined Emoji Loading Transitions
         private void update_transition_type () {
-            if (!breakpoint_applied) {
-                this.revealer_transition = get_transition_type ();
-            } else {
-                if (get_transition_type () == Transition.NONE) {
-                    this.revealer_transition = Transition.NONE;
-                } else if (get_transition_type () == Transition.CROSSFADE) {
-                    this.revealer_transition = Transition.CROSSFADE;
-                } else {
-                    this.revealer_transition = Transition.SWING_UP;
-                }
+            Transition transition = get_transition_type ();
+            // In the narrow layout, slide and swing collapse into a single upward swing
+            if (breakpoint_applied && transition != Transition.NONE && transition != Transition.CROSSFADE) {
+                transition = Transition.SWING_UP;
             }
+            this.revealer_transition = transition;
         }
 
         private Transition get_transition_type () {
@@ -403,31 +502,28 @@ namespace Mingle {
             }
         }
 
-        private void set_child_sensitivity (Gtk.FlowBoxChild child) {
-            Mingle.EmojiLabel emoji_label = (Mingle.EmojiLabel) child.get_child ();
-            string right_emoji_code = emoji_label.codepoint;
-
-            // Check if the combination exists in the left emoji's combinations
-            bool combination_exists = left_emoji.combinations.has_key (right_emoji_code);
-            child.set_sensitive (combination_exists);
+        // Dim children that can't combine with the anchor
+        private void update_grid_sensitivities () {
+            update_side_sensitivity (right_emojis_flow_box, left_emoji);
+            // Left grid only dims while right anchors it
+            update_side_sensitivity (left_emojis_flow_box, left_emoji != null ? null : right_emoji);
         }
 
-        private void update_sensitivity_of_right_flowbox () {
-            Gtk.FlowBoxChild child = right_emojis_flow_box.get_child_at_index (0);
+        private void update_side_sensitivity (Gtk.FlowBox flowbox, EmojiLabel? anchor) {
             int index = 0;
+            Gtk.FlowBoxChild? child = flowbox.get_child_at_index (index);
 
             while (child != null) {
-                if (child is Gtk.Widget) {
-                    set_child_sensitivity (child);
-
-                    if (!child.get_sensitive ()) {
-                        child.add_css_class ("invalid");
-                    } else {
-                        child.remove_css_class ("invalid");
-                    }
+                string codepoint = ((Mingle.EmojiLabel) child.get_child ()).codepoint;
+                if (anchor == null || anchor.combinations.has_key (codepoint)) {
+                    child.set_sensitive (true);
+                    child.remove_css_class ("invalid");
+                } else {
+                    child.set_sensitive (false);
+                    child.add_css_class ("invalid");
                 }
                 index++;
-                child = right_emojis_flow_box.get_child_at_index (index);
+                child = flowbox.get_child_at_index (index);
             }
         }
 
@@ -470,5 +566,12 @@ namespace Mingle {
                 populate_center_flow_box_lazy.begin ();
             }
         }
+    }
+
+    // In-flight batch while images load
+    private class BatchWave {
+        public int pending;
+        public Mingle.CombinedEmoji?[] slots;
+        public string[] keys;
     }
 }

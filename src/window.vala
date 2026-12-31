@@ -92,7 +92,7 @@ namespace Mingle {
             this.bind_property ("is-loading", left_emojis_flow_box, "sensitive", BindingFlags.INVERT_BOOLEAN);
             combined_scrolled_window.edge_overshot.connect (on_edge_overshot); // Handles loading more emojis on scroll
             right_scrolled_window.window_placement = TOP_RIGHT;
-                        left_emojis_flow_box.set_filter_func (filter_left_emojis);
+            left_emojis_flow_box.set_filter_func (filter_left_emojis);
             right_emojis_flow_box.set_filter_func (filter_right_emojis);
             left_search_entry.search_changed.connect (() => {
                 left_emojis_flow_box.invalidate_filter ();
@@ -105,15 +105,10 @@ namespace Mingle {
                 right_emojis_flow_box.invalidate_filter ();
             });
 
-            search_bar.notify["search-mode-enabled"].connect (() => {
-                on_search_mode_changed (search_bar.search_mode_enabled);
-            });
-            left_search_bar.notify["search-mode-enabled"].connect (() => {
-                on_search_mode_changed (left_search_bar.search_mode_enabled);
-            });
-            right_search_bar.notify["search-mode-enabled"].connect (() => {
-                on_search_mode_changed (right_search_bar.search_mode_enabled);
-            });
+            // Search mode applies to all bars at once
+            search_bar.notify["search-mode-enabled"].connect (() => set_search_mode (search_bar.search_mode_enabled));
+            left_search_bar.notify["search-mode-enabled"].connect (() => set_search_mode (left_search_bar.search_mode_enabled));
+            right_search_bar.notify["search-mode-enabled"].connect (() => set_search_mode (right_search_bar.search_mode_enabled));
 
             // Keys go to whichever bar is visible
             left_search_bar.set_key_capture_widget (content_box);
@@ -182,13 +177,11 @@ namespace Mingle {
         }
 
         private bool filter_left_emojis (Gtk.FlowBoxChild child) {
-            string search_text = search_collapsed ? search_entry.text : left_search_entry.text;
-            return emoji_matches_search (child, search_text);
+            return emoji_matches_search (child, search_collapsed ? search_entry.text : left_search_entry.text);
         }
 
         private bool filter_right_emojis (Gtk.FlowBoxChild child) {
-            string search_text = search_collapsed ? search_entry.text : right_search_entry.text;
-            return emoji_matches_search (child, search_text);
+            return emoji_matches_search (child, search_collapsed ? search_entry.text : right_search_entry.text);
         }
 
         private bool emoji_matches_search (Gtk.FlowBoxChild child, string search_text) {
@@ -225,23 +218,8 @@ namespace Mingle {
             });
 
             // Collapse the two per-side search bars into a single shared bar
-            search_breakpoint.apply.connect (() => {
-                this.search_collapsed = true;
-                search_entry.text = left_search_entry.text;
-                search_bar.set_key_capture_widget (content_box);
-                left_search_bar.set_key_capture_widget (null);
-                left_emojis_flow_box.invalidate_filter ();
-                right_emojis_flow_box.invalidate_filter ();
-            });
-            search_breakpoint.unapply.connect (() => {
-                this.search_collapsed = false;
-                left_search_entry.text = search_entry.text;
-                right_search_entry.text = search_entry.text;
-                left_search_bar.set_key_capture_widget (content_box);
-                search_bar.set_key_capture_widget (null);
-                left_emojis_flow_box.invalidate_filter ();
-                right_emojis_flow_box.invalidate_filter ();
-            });
+            search_breakpoint.apply.connect (() => set_search_collapsed (true));
+            search_breakpoint.unapply.connect (() => set_search_collapsed (false));
         }
 
         private void handle_left_emoji_activation (Mingle.EmojiLabel emoji_label, bool force_world = false) {
@@ -263,11 +241,11 @@ namespace Mingle {
             if (force_world || world_codepoint == null) {
                 start_world (left_emoji, true);
                 if (right_emoji != null) {
-                    prepend_combined_emoji.begin (curr_left_emoji, right_emoji.codepoint, create_combined_emoji_revealer_transition (true));
+                    prepend_pair (curr_left_emoji, right_emoji.codepoint, true);
                 }
             } else if (changed && right_emoji != null) {
                 // Pairing already underway: stack the pair on top
-                prepend_combined_emoji.begin (curr_left_emoji, right_emoji.codepoint, create_combined_emoji_revealer_transition (true));
+                prepend_pair (curr_left_emoji, right_emoji.codepoint, true);
             }
             update_grid_sensitivities ();
             update_window_title ();
@@ -304,10 +282,15 @@ namespace Mingle {
             if (world_codepoint == null) {
                 start_world (right_emoji, false);
             } else if (changed && left_emoji != null) {
-                prepend_combined_emoji.begin (left_emoji.codepoint, curr_right_emoji, create_combined_emoji_revealer_transition (false));
+                prepend_pair (left_emoji.codepoint, curr_right_emoji, false);
             }
             update_grid_sensitivities ();
             update_window_title ();
+        }
+
+        // Stack a combined pair on top of the center list
+        private void prepend_pair (string left_code, string right_code, bool from_left) {
+            prepend_combined_emoji.begin (left_code, right_code, create_combined_emoji_revealer_transition (from_left));
         }
 
         private async void prepend_combined_emoji (string left_emoji_code, string right_emoji_code, Gtk.RevealerTransitionType transition) {
@@ -434,9 +417,20 @@ namespace Mingle {
             set_search_mode (search_button.active);
         }
 
-        private void on_search_mode_changed (bool enabled) {
-            // Search mode applies to all bars at once
-            set_search_mode (enabled);
+        private void set_search_collapsed (bool collapsed) {
+            search_collapsed = collapsed;
+            if (collapsed) {
+                search_entry.text = left_search_entry.text;
+                search_bar.set_key_capture_widget (content_box);
+                left_search_bar.set_key_capture_widget (null);
+            } else {
+                left_search_entry.text = search_entry.text;
+                right_search_entry.text = search_entry.text;
+                left_search_bar.set_key_capture_widget (content_box);
+                search_bar.set_key_capture_widget (null);
+            }
+            left_emojis_flow_box.invalidate_filter ();
+            right_emojis_flow_box.invalidate_filter ();
         }
 
         private void set_search_mode (bool enabled) {
@@ -466,17 +460,12 @@ namespace Mingle {
 
         // Combined Emoji Loading Transitions
         private void update_transition_type () {
-            if (!breakpoint_applied) {
-                this.revealer_transition = get_transition_type ();
-            } else {
-                if (get_transition_type () == Transition.NONE) {
-                    this.revealer_transition = Transition.NONE;
-                } else if (get_transition_type () == Transition.CROSSFADE) {
-                    this.revealer_transition = Transition.CROSSFADE;
-                } else {
-                    this.revealer_transition = Transition.SWING_UP;
-                }
+            Transition transition = get_transition_type ();
+            // In the narrow layout, slide and swing collapse into a single upward swing
+            if (breakpoint_applied && transition != Transition.NONE && transition != Transition.CROSSFADE) {
+                transition = Transition.SWING_UP;
             }
+            this.revealer_transition = transition;
         }
 
         private Transition get_transition_type () {
@@ -525,8 +514,8 @@ namespace Mingle {
             Gtk.FlowBoxChild? child = flowbox.get_child_at_index (index);
 
             while (child != null) {
-                bool combination_exists = anchor != null && anchor.combinations.has_key (((Mingle.EmojiLabel) child.get_child ()).codepoint);
-                if (anchor == null || combination_exists) {
+                string codepoint = ((Mingle.EmojiLabel) child.get_child ()).codepoint;
+                if (anchor == null || anchor.combinations.has_key (codepoint)) {
                     child.set_sensitive (true);
                     child.remove_css_class ("invalid");
                 } else {
